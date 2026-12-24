@@ -20,15 +20,15 @@
 
 #include "parsesalto.h"
 
+#include <string.h>
+
 #include "commonutil.h"         // ARRAYLEN
 #include "ui.h"                 // PrintAndLogEx
 #include "parsetransitmfc.h"
 
-// The Salto keys of mfc_default_keys.dic, any of them as sector 5 key A
 static const transit_mfc_key_t salto_keys[] = {
     {5, TRANSIT_MFC_KEY_A, 0x6A1987C40A21},
-    {5, TRANSIT_MFC_KEY_A, 0x7F33625BC129},
-    {5, TRANSIT_MFC_KEY_A, 0x6BE9314930D8},
+    {5, TRANSIT_MFC_KEY_B, 0x7F33625BC129},
 };
 
 const transit_mfc_keyset_t salto_keyset = { salto_keys, ARRAYLEN(salto_keys), false };
@@ -54,9 +54,12 @@ int salto_selftest(void) {
     uint8_t dump[1024] = {0};
     bool ok = transit_check("blank not detected", is_valid_salto_card(dump, sizeof(dump)), 0);
     for (size_t i = 0; i < ARRAYLEN(salto_keys); i++) {
-        transit_mfc_set_key(dump, sizeof(dump), 5, false, salto_keys[i].key);
+        memset(dump, 0, sizeof(dump));
+        transit_mfc_set_key(dump, sizeof(dump), 5, (salto_keys[i].keytype == TRANSIT_MFC_KEY_B), salto_keys[i].key);
         ok &= transit_check("detected", is_valid_salto_card(dump, sizeof(dump)), 1);
-        ok &= transit_mfc_check_identify("identify", dump, sizeof(dump), "SALTO", TRANSIT_ID_MATCH);
+        // info commands only try key A
+        transit_id_t want = (salto_keys[i].keytype == TRANSIT_MFC_KEY_A) ? TRANSIT_ID_MATCH : TRANSIT_ID_NONE;
+        ok &= transit_mfc_check_identify("identify", dump, sizeof(dump), "SALTO", want);
     }
     ok &= transit_check("parse", salto_parser_parse(dump, sizeof(dump)), PM3_SUCCESS);
     ok &= transit_check("short dump", is_valid_salto_card(dump, 320), 0);
