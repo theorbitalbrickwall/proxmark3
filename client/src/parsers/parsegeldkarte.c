@@ -107,7 +107,7 @@ static const geldkarte_log_t geldkarte_payment_log[] = {
 };
 
 // False when the date is not possible
-static bool geldkarte_time_str(char *out, size_t outlen, const uint8_t *d, uint8_t datelen) {
+static bool geldkarte_time_str(char *out, size_t outlen, const uint8_t *d, uint8_t datelen, int minyear) {
     if (geldkarte_bcd(d, datelen + 2) < 0) {
         return false;
     }
@@ -117,18 +117,27 @@ static bool geldkarte_time_str(char *out, size_t outlen, const uint8_t *d, uint8
     }
     d += datelen - 2;
     int month = transit_bcd(d[0]), day = transit_bcd(d[1]), hour = transit_bcd(d[2]), min = transit_bcd(d[3]);
-    if (year < 1990 || year > 2089 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59) {
+    if (year < minyear || year > 2089 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59) {
         return false;
     }
     snprintf(out, outlen, "%04d-%02d-%02d %02d:%02d", year, month, day, hour, min);
     return true;
 }
 
+// Year the card is valid from, no log entry can be older
+static int geldkarte_first_year(const uint8_t *id) {
+    int y = transit_bcd(id[12]);
+    if (y < 0) {
+        return 1990;
+    }
+    return (y >= 90) ? 1900 + y : 2000 + y;
+}
+
 // NULL when no layout fits
-static const geldkarte_log_t *geldkarte_log_layout(const geldkarte_record_t *r, const geldkarte_log_t *logs, size_t count, char *when, size_t whenlen) {
+static const geldkarte_log_t *geldkarte_log_layout(const geldkarte_record_t *r, const geldkarte_log_t *logs, size_t count, int minyear, char *when, size_t whenlen) {
     for (size_t i = 0; i < count; i++) {
         const geldkarte_log_t *l = &logs[i];
-        if (r->len >= l->minlen && (l->maxlen == 0 || r->len <= l->maxlen) && geldkarte_time_str(when, whenlen, r->data + l->date, l->datelen)) {
+        if (r->len >= l->minlen && (l->maxlen == 0 || r->len <= l->maxlen) && geldkarte_time_str(when, whenlen, r->data + l->date, l->datelen, minyear)) {
             return l;
         }
     }
@@ -157,7 +166,7 @@ static void geldkarte_print_log(const char *title, const geldkarte_record_t *rec
             continue;
         }
         char when[32], amount[32], status[64];
-        const geldkarte_log_t *l = geldkarte_log_layout(r, logs, nlogs, when, sizeof(when));
+        const geldkarte_log_t *l = geldkarte_log_layout(r, logs, nlogs, geldkarte_first_year(id), when, sizeof(when));
         if (l == NULL) {
             // unused or not known
             PrintAndLogEx(INFO, "  no valid date, raw %s", sprint_hex_inrow(r->data, r->len));
@@ -184,8 +193,8 @@ int geldkarte_parser_parse(const geldkarte_card_t *card) {
     transit_print_header("GeldKarte / girogo (experimental)");
     transit_print_kv("Card number", _YELLOW_("%s"), sprint_hex_inrow(id + 4, 5));
     transit_print_kv("Short bank code", "%02X-%02X%02X", id[1], id[2], id[3]);
-    transit_print_kv("Valid from", "20%02X-%02X-%02X", id[12], id[13], id[14]);
-    transit_print_kv("Valid until", "20%02X-%02X", id[10], id[11]);
+    transit_print_kv("Valid from", "%s%02X-%02X-%02X", (id[12] >= 0x90) ? "19" : "20", id[12], id[13], id[14]);
+    transit_print_kv("Valid until", "%s%02X-%02X", (id[10] >= 0x90) ? "19" : "20", id[10], id[11]);
     transit_print_kv("Country", "%02X%02X", id[15], id[16]);
 
     if (card->issuer.len >= GELDKARTE_ISSUER_MIN) {
@@ -266,7 +275,7 @@ int geldkarte_selftest(void) {
     ok &= transit_check_str("balance", s, "12.34 EUR");
     static const char *const amount[] = {"2.50 EUR", "3.00 EUR", "4.00 EUR"};
     for (size_t i = 0; i < ARRAYLEN(amount); i++) {
-        const geldkarte_log_t *f = geldkarte_log_layout(&p[i], geldkarte_payment_log, ARRAYLEN(geldkarte_payment_log), s, sizeof(s));
+        const geldkarte_log_t *f = geldkarte_log_layout(&p[i], geldkarte_payment_log, ARRAYLEN(geldkarte_payment_log), geldkarte_first_year(id), s, sizeof(s));
         ok &= transit_check("payment layout", f == &geldkarte_payment_log[i], 1);
         ok &= transit_check_str("time", s, "2014-07-13 21:05");
         if (f != NULL) {
@@ -274,7 +283,16 @@ int geldkarte_selftest(void) {
             ok &= transit_check_str("amount", s, amount[i]);
         }
     }
-    ok &= transit_check("empty time", geldkarte_time_str(s, sizeof(s), p[3].data + 29, 4), 0);
+    ok &= transit_check("empty time", geldkarte_time_str(s, sizeof(s), p[3].data + 29, 4, 1990), 0);
+    // vendor layout, 2020-05-12 21:05 also reads as 2005-12-21 one byte later
+    static const uint8_t when2020[] = {0x20, 0x20, 0x05, 0x12, 0x21, 0x05, 0x30};
+    p[4].len = 37;
+    p[4].data[0] = 0xD1;
+    memcpy(p[4].data + 28, when2020, sizeof(when2020));
+    const geldkarte_log_t *v = geldkarte_log_layout(&p[4], geldkarte_payment_log, ARRAYLEN(geldkarte_payment_log), geldkarte_first_year(id), s, sizeof(s));
+    ok &= transit_check("ambiguous date layout", v == &geldkarte_payment_log[2], 1);
+    ok &= transit_check_str("ambiguous date", s, "2020-05-12 21:05");
+    memset(&p[4], 0, sizeof(p[4]));
     geldkarte_status_str(s, sizeof(s), 0x97);
     ok &= transit_check_str("load status", s, "loaded, secure messaging, limits changed");
     geldkarte_status_str(s, sizeof(s), 0xF1);
