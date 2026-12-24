@@ -784,6 +784,7 @@ SRCS =  mifare/aiddesfire.c \
         cmdhffmcos.c \
         cmdhffudan.c \
         cmdhfgallagher.c \
+        cmdhfgeldkarte.c \
         cmdhfgoodisplay.c \
         cmdhfgp.c \
         cmdhfgst.c \
@@ -978,6 +979,7 @@ SRCS =  mifare/aiddesfire.c \
         parsers/parseerg.c \
         parsers/parseezlink.c \
         parsers/parsegautrain.c \
+        parsers/parsegeldkarte.c \
         parsers/parsehi.c \
         parsers/parseholo.c \
         parsers/parsehotel.c \
