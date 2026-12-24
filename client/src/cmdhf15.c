@@ -136,6 +136,7 @@ static const productName_t uidmapping[] = {
     { 0xE004010800000000LL, 0xFFFFFF1800000000LL, "NXP (Philips); IC SL2 ICS2602 " AEND "( " _CYAN_("SLIX2") " )" },
     { 0xE004011800000000LL, 0xFFFFFF1800000000LL, "NXP (Philips); ICODE DNA"},
     { 0xE004012000000000LL, 0xFFFFFF7800000000LL, "NXP (Philips); ICODE 3"},
+    { 0xE0040D0000000000LL, 24, "NXP (Philips); ICODE SLIX-N" }, // not from a public spec, unconfirmed
     { 0xE004020000000000LL, 0xFFFFFF1000000000LL, "NXP (Philips); IC SL2 ICS53/ICS54 " AEND "( " _CYAN_("SLI-S") " )" },
     { 0xE004021000000000LL, 0xFFFFFF1000000000LL, "NXP (Philips); ICS5302/ICS5402 " AEND "( " _CYAN_("SLIX-S") " )" },
     { 0xE004030000000000LL, 0xFFFFFF1000000000LL, "NXP (Philips); IC SL2 ICS50/ICS51 " AEND "( " _CYAN_("SLI-L") " )" },
@@ -982,8 +983,72 @@ static int NxpCheckSig(uint8_t *uid, bool fast) {
     return PM3_SUCCESS;
 }
 
+// Variant from the last NXP system info byte. Not from a public spec
+static const char *ntag5_variant_str(uint8_t b) {
+    switch (b) {
+        case 0x20:
+            return "NTAG 5 switch (NTP5210)";
+        case 0x60:
+            return "NTAG 5 link (NTP53x2)";
+        case 0x64:
+            return "NTAG 5 boost (NTA5332)";
+        default:
+            return NULL;
+    }
+}
+
+// Customer ID, with an INVENTORY READ in extended mode and the full UID as mask.
+// Option 0x08 is RFU in the public datasheet, no answer is normal
+static void nxp_print_customer_id(const uint8_t *uid, bool fast) {
+
+    uint8_t approxlen = 5 + ISO15693_UID_LENGTH + 2;
+    iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
+    if (packet == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return;
+    }
+
+    packet->raw[packet->rawlen++] = (ISO15_REQ_SUBCARRIER_SINGLE | ISO15_REQ_DATARATE_HIGH | ISO15_REQ_INVENTORY | ISO15_REQINV_SLOT1);
+    packet->raw[packet->rawlen++] = ISO15693_INVENTORY_READ;
+    packet->raw[packet->rawlen++] = 0x04; // IC manufacturer code
+    packet->raw[packet->rawlen++] = 0x80 | (ISO15693_UID_LENGTH * 8); // extended mode, mask length
+    packet->raw[packet->rawlen++] = 0x10 | 0x08; // skip data, customer ID
+
+    memcpy(packet->raw + packet->rawlen, uid, ISO15693_UID_LENGTH);
+    packet->rawlen += ISO15693_UID_LENGTH;
+
+    AddCrc15(packet->raw, packet->rawlen);
+    packet->rawlen += 2;
+
+    packet->flags = (ISO15_CONNECT | ISO15_READ_RESPONSE);
+    if (fast) {
+        packet->flags |= ISO15_HIGH_SPEED;
+    }
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_ISO15693_COMMAND, (uint8_t *)packet, ISO15_RAW_LEN(packet->rawlen));
+    free(packet);
+
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_HF_ISO15693_COMMAND, &resp, 2000) == false) {
+        PrintAndLogEx(DEBUG, "iso15693 timeout");
+        return;
+    }
+
+    // flags, customer ID, CRC
+    const uint8_t *d = resp.data.asBytes;
+    if (resp.status != PM3_SUCCESS || resp.length != 5 || CheckCrc15(d, 5) == false || (d[0] & ISO15_RES_ERROR)) {
+        PrintAndLogEx(DEBUG, "no customer ID");
+        return;
+    }
+
+    PrintAndLogEx(INFO, "");
+    PrintAndLogEx(INFO, _CYAN_(" Customer ID") " (undocumented)");
+    PrintAndLogEx(INFO, "    Customer ID.... " _YELLOW_("%02X%02X"), d[1], d[2]);
+}
+
 // Get NXP system information from SLIX2 tag/VICC
-static int NxpSysInfo(uint8_t *uid, bool fast) {
+static int NxpSysInfo(uint8_t *uid, bool fast, bool verbose) {
 
     if (uid == NULL) {
         return PM3_EINVARG;
@@ -1035,10 +1100,21 @@ static int NxpSysInfo(uint8_t *uid, bool fast) {
 
     bool support_signature = (d[5] & 0x01);
     bool support_easmode = (d[4] & 0x04);
+    bool support_customer_id = (d[4] & 0x80);
+    bool is_slix2 = (uid[5] == 0x01) && ((uid[4] & 0x18) == 0x08);
+
+    // flags, 7 bytes and more when bit 0x80 of d[7] is set, CRC
+    const char *variant = NULL;
+    if ((uid[5] == 0x01) && ((uid[4] & 0x18) == 0x18) && (resp.length >= 10)) {
+        variant = ntag5_variant_str(d[resp.length - 3]);
+    }
 
     PrintAndLogEx(INFO, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("NXP Sysinfo"));
     PrintAndLogEx(INFO, "    Raw............ %s", sprint_hex(d, 8));
+    if (variant) {
+        PrintAndLogEx(INFO, "    Reported as.... %s", variant);
+    }
     PrintAndLogEx(INFO, "");
     PrintAndLogEx(INFO, _CYAN_(" Password protection configuration"));
 
@@ -1092,12 +1168,19 @@ static int NxpSysInfo(uint8_t *uid, bool fast) {
     PrintAndLogEx(INFO, "    AFI password protection%s supported", ((d[4] & 0x10) ? "" : " not"));
     PrintAndLogEx(INFO, "    Extended mode%s supported by INVENTORY READ command", ((d[4] & 0x20) ? "" : " not"));
     PrintAndLogEx(INFO, "    EAS selection%s supported by extended mode in INVENTORY READ command", ((d[4] & 0x40) ? "" : " not"));
+    if (support_customer_id) {
+        PrintAndLogEx(INFO, "    Customer ID supported (undocumented)");
+    }
     PrintAndLogEx(INFO, "    READ SIGNATURE command%s supported", support_signature ? "" : " not");
     PrintAndLogEx(INFO, "    Password protection for READ SIGNATURE command%s supported", ((d[5] & 0x02) ? "" : " not"));
     PrintAndLogEx(INFO, "    STAY QUIET PERSISTENT command%s supported", ((d[5] & 0x04) ? "" : " not"));
     PrintAndLogEx(INFO, "    ENABLE PRIVACY command%s supported", ((d[5] & 0x10) ? "" : " not"));
     PrintAndLogEx(INFO, "    DESTROY command%s supported", ((d[5] & 0x20) ? "" : " not"));
     PrintAndLogEx(INFO, "    Additional 32 bits feature flags are%s transmitted", ((d[7] & 0x80) ? "" : " not"));
+
+    if (is_slix2 && (support_customer_id || verbose)) {
+        nxp_print_customer_id(uid, fast);
+    }
 
     if (support_easmode) {
         NxpTestEAS(uid, fast);
@@ -1227,11 +1310,13 @@ static int CmdHF15Info(const char *Cmd) {
                   "Uses the optional command `get_systeminfo` 0x2B to try and extract information",
                   "hf 15 info\n"
                   "hf 15 info -*\n"
+                  "hf 15 info -v      -> also ask SLIX, SLIX2, SLIX-N for a customer ID (experimental)\n"
                   "hf 15 info -u E011223344556677"
                  );
 
-    void *argtable[6 + 1] = {0};
+    void *argtable[6 + 2] = {0};
     uint8_t arglen = arg_add_default(argtable);
+    argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
     argtable[arglen++] = arg_param_end;
 
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -1243,6 +1328,7 @@ static int CmdHF15Info(const char *Cmd) {
     bool scan = arg_get_lit(ctx, 3);
     bool fast = (arg_get_lit(ctx, 4) == false);
     bool add_option = arg_get_lit(ctx, 5);
+    bool verbose = arg_get_lit(ctx, 6);
 
     CLIParserFree(ctx);
 
@@ -1417,18 +1503,23 @@ static int CmdHF15Info(const char *Cmd) {
 
         if (d[7] == 0x01 && nxp_version == 0x08) {
             PrintAndLogEx(DEBUG, "SLIX2 Detected, getting NXP System Info");
-            return NxpSysInfo(uid, fast);
+            return NxpSysInfo(uid, fast, verbose);
         } else if (d[7] == 0x01 && nxp_version == 0x18) { // If it is an NTAG 5 / ICODE DNA
             PrintAndLogEx(DEBUG, "NTAG 5 / ICODE DNA Detected, getting NXP System Info");
-            res = NxpSysInfo(uid, fast);
+            res = NxpSysInfo(uid, fast, verbose);
             PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf 15 implant") "`");
             return res;
         } else if (d[7] == 0x01 && ((d[6] & 0x78) == 0x20)) { // If it is an NTAG ICODE 3
             PrintAndLogEx(DEBUG, "ICODE 3 Detected, getting NXP System Info");
-            return NxpSysInfo(uid, fast);
+            return NxpSysInfo(uid, fast, verbose);
         } else if ((d[7] == 0x01 || d[7] == 0x02 || d[7] == 0x03)) { // If SLI, SLIX, SLIX-l, or SLIX-S check EAS status
             PrintAndLogEx(DEBUG, "SLI, SLIX, SLIX-L, or SLIX-S Detected checking EAS status");
+            if (verbose && (d[7] == 0x01) && (nxp_version == 0x10)) {
+                nxp_print_customer_id(uid, fast);
+            }
             return NxpTestEAS(uid, fast);
+        } else if (verbose && (d[7] == 0x0D)) { // SLIX-N
+            nxp_print_customer_id(uid, fast);
         }
     } else if (d[8] == 0x02) {
         // ST, check d[7]:

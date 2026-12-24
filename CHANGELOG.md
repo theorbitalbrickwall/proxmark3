@@ -7,6 +7,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 - Changed `hf gp info` - names for more CPLC factory codes (@linuxgemini)
 - Changed `hf mfdes info`, `hf mfp info` - show the NXP batch number as text too (@linuxgemini)
 - Changed `hf mfu info` - show which product the tag reports in GET_VERSION, also for NTAG types without full support (@linuxgemini)
+- Changed `hf 15 info` - NTAG 5 variant, customer ID feature bit, ICODE SLIX-N, `-v` reads the NXP customer ID, experimental (@linuxgemini)
 - Fixed `auto -c` - a card found by `hf search` or the first `lf search` no longer ends with `Failed both LF / HF SEARCH` (@iceman1001)
 - Fixed `auto` - with no card on a PM5 it no longer repeats the whole LF carrier sweep at five carriers (@gcs-dev-stack)
 - Fixed `lf hid clone/sim`, `wiegand encode` - 48-bit formats get the 0x09e header (@gcs-dev-stack)
