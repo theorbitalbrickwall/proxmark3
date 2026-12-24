@@ -560,6 +560,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parseandalucia.c
         ${PM3_ROOT}/client/src/parsers/parsebambu.c
         ${PM3_ROOT}/client/src/parsers/parsebanapass.c
+        ${PM3_ROOT}/client/src/parsers/parsebangkokmrt.c
         ${PM3_ROOT}/client/src/parsers/parsebilheteunico.c
         ${PM3_ROOT}/client/src/parsers/parsebip.c
         ${PM3_ROOT}/client/src/parsers/parsebmwkey.c
@@ -600,6 +601,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parsemobib.c
         ${PM3_ROOT}/client/src/parsers/parsemrtul.c
         ${PM3_ROOT}/client/src/parsers/parsemyki.c
+        ${PM3_ROOT}/client/src/parsers/parsenatbieb.c
         ${PM3_ROOT}/client/src/parsers/parsenextfare.c
         ${PM3_ROOT}/client/src/parsers/parsenextfareul.c
         ${PM3_ROOT}/client/src/parsers/parsenol.c
@@ -616,6 +618,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parseravkav.c
         ${PM3_ROOT}/client/src/parsers/parserenfe.c
         ${PM3_ROOT}/client/src/parsers/parsericaricami.c
+        ${PM3_ROOT}/client/src/parsers/parsesalto.c
         ${PM3_ROOT}/client/src/parsers/parseselecta.c
         ${PM3_ROOT}/client/src/parsers/parseskylanders.c
         ${PM3_ROOT}/client/src/parsers/parsesmartrider.c
@@ -630,6 +633,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parsetrt.c
         ${PM3_ROOT}/client/src/parsers/parsevenezia.c
         ${PM3_ROOT}/client/src/parsers/parseumarsh.c
+        ${PM3_ROOT}/client/src/parsers/parsevalencia.c
         ${PM3_ROOT}/client/src/parsers/parseventra.c
         ${PM3_ROOT}/client/src/parsers/parsewarsaw.c
         ${PM3_ROOT}/client/src/parsers/parsewashcity.c

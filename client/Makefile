@@ -962,6 +962,7 @@ SRCS =  mifare/aiddesfire.c \
         parsers/parseandalucia.c \
         parsers/parsebambu.c \
         parsers/parsebanapass.c \
+        parsers/parsebangkokmrt.c \
         parsers/parsebilheteunico.c \
         parsers/parsebip.c \
         parsers/parsebmwkey.c \
@@ -1002,6 +1003,7 @@ SRCS =  mifare/aiddesfire.c \
         parsers/parsemobib.c \
         parsers/parsemrtul.c \
         parsers/parsemyki.c \
+        parsers/parsenatbieb.c \
         parsers/parsenextfare.c \
         parsers/parsenextfareul.c \
         parsers/parsenol.c \
@@ -1018,6 +1020,7 @@ SRCS =  mifare/aiddesfire.c \
         parsers/parseravkav.c \
         parsers/parserenfe.c \
         parsers/parsericaricami.c \
+        parsers/parsesalto.c \
         parsers/parseselecta.c \
         parsers/parseskylanders.c \
         parsers/parsesmartrider.c \
@@ -1032,6 +1035,7 @@ SRCS =  mifare/aiddesfire.c \
         parsers/parsetrt.c \
         parsers/parsevenezia.c \
         parsers/parseumarsh.c \
+        parsers/parsevalencia.c \
         parsers/parseventra.c \
         parsers/parsewarsaw.c \
         parsers/parsewashcity.c \
