@@ -4883,6 +4883,213 @@ int CmdHF14AAIDSim(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// Card OS probes. Not from a public spec, seen in a vendor app.
+typedef struct {
+    uint8_t data[APDU_RES_LEN];
+    int len;                    // without the status word
+    uint16_t sw;                // 0 when the card did not answer
+} cardos_reply_t;
+
+static bool cardos_send(const uint8_t *apdu, uint8_t apdulen, bool verbose, cardos_reply_t *r) {
+    memset(r, 0, sizeof(*r));
+    int len = 0;
+    int res = ExchangeAPDU14a(apdu, apdulen, false, true, r->data, sizeof(r->data), &len);
+    if (verbose) {
+        PrintAndLogEx(INFO, "> %s", sprint_hex(apdu, apdulen));
+        PrintAndLogEx(INFO, "< %s", (res == PM3_SUCCESS && len > 0) ? sprint_hex(r->data, len) : "no answer");
+    }
+    if (res != PM3_SUCCESS || len < 2) {
+        return false;
+    }
+    r->len = len - 2;
+    r->sw = MemBeToUint2byte(r->data + r->len);
+    return (r->sw == ISO7816_OK);
+}
+
+static void cardos_print(const char *label, const cardos_reply_t *r) {
+    PrintAndLogEx(SUCCESS, "  %-13s %s", label, sprint_hex_inrow(r->data, r->len));
+    PrintAndLogEx(SUCCESS, "  %-13s %s", "", sprint_ascii(r->data, r->len));
+}
+
+// Byte after MX or RF in the historical bytes, -1 when not there
+static int cardos_evalos_version(const iso14a_card_select_t *card, const char **chip) {
+    size_t len = MIN(card->ats[0], card->ats_len);
+    if (len < 2) {
+        return -1;
+    }
+    size_t pos = 2;
+    for (uint8_t mask = 0x10; mask <= 0x40; mask <<= 1) {
+        pos += (card->ats[1] & mask) ? 1 : 0;
+    }
+    for (; pos + 2 < len; pos++) {
+        if (memcmp(card->ats + pos, "MX", 2) == 0) {
+            *chip = "SmartMX";
+            return card->ats[pos + 2];
+        }
+        if (memcmp(card->ats + pos, "RF", 2) == 0) {
+            *chip = "MIFARE ProX";
+            return card->ats[pos + 2];
+        }
+    }
+    return -1;
+}
+
+static const char *cardos_evalos_state(uint8_t state) {
+    switch (state) {
+        case 0x00:
+            return "self-initialisation";
+        case 0x01:
+            return "restricted";
+        case 0x03:
+            return "DEE mode";
+        case 0x07:
+            return "one-time DEE mode";
+        case 0x3F:
+            return "locked";
+        default:
+            return "unknown";
+    }
+}
+
+// first is the version reply
+static void cardos_print_starcos(const cardos_reply_t *first, bool verbose) {
+    static const uint8_t serial[] = {0x80, 0xF6, 0x00, 0x00, 0x00};
+    static const uint8_t config[] = {0x80, 0xF6, 0x00, 0x02, 0x00};
+    cardos_reply_t sn, cfg;
+    bool have_sn = cardos_send(serial, sizeof(serial), verbose, &sn);
+    bool have_cfg = cardos_send(config, sizeof(config), verbose, &cfg);
+
+    // a clone can answer everything with the same data
+    if (have_sn && sn.len == first->len && memcmp(sn.data, first->data, sn.len) == 0) {
+        PrintAndLogEx(WARNING, "Same reply to different STARCOS commands, not trusted");
+    } else {
+        PrintAndLogEx(SUCCESS, "Reported as... " _YELLOW_("STARCOS") " ( Giesecke+Devrient )");
+    }
+    cardos_print("Version", first);
+    if (have_sn) {
+        cardos_print("Serial", &sn);
+    }
+    if (have_cfg) {
+        cardos_print("Configuration", &cfg);
+    }
+}
+
+static void cardos_print_evalos(const iso14a_card_select_t *card, bool verbose) {
+    static const uint8_t chip[] = {0xB8, 0x00, 0x02, 0x00, 0x00};
+    static const uint8_t text[] = {0xB8, 0x00, 0x03, 0x00, 0x00};
+    static const uint8_t rom[] = {0xB8, 0x00, 0x04, 0x00, 0x00};
+    static const uint8_t emulation[] = {0xB8, 0x00, 0x05, 0x00, 0x01};
+    static const uint8_t state[] = {0xB8, 0x2A, 0x00, 0x00, 0x01};
+
+    PrintAndLogEx(SUCCESS, "Reported as... " _YELLOW_("EvalOS") " ( NXP evaluation system )");
+    const char *name = NULL;
+    int version = cardos_evalos_version(card, &name);
+    if (version >= 0) {
+        PrintAndLogEx(SUCCESS, "  %-13s %d.%d on %s", "Version", version >> 4, version & 0x0F, name);
+    }
+
+    cardos_reply_t r;
+    if (cardos_send(chip, sizeof(chip), verbose, &r) && r.len > 0) {
+        cardos_print("Chip type", &r);
+        if (r.len > 1) {
+            PrintAndLogEx(SUCCESS, "  %-13s%s%s%s%s", "Coprocessors"
+                          , (r.data[1] & 0x01) ? " 3DES" : ""
+                          , (r.data[1] & 0x02) ? " AES" : ""
+                          , (r.data[1] & 0x04) ? " FameXE" : ""
+                          , (r.data[1] & 0x07) ? "" : " none");
+        }
+    }
+    if (cardos_send(text, sizeof(text), verbose, &r) && r.len > 0) {
+        cardos_print("OS text", &r);
+    }
+    if (cardos_send(rom, sizeof(rom), verbose, &r) && r.len > 0) {
+        cardos_print("ROM code", &r);
+    }
+    if (cardos_send(emulation, sizeof(emulation), verbose, &r) && r.len > 0) {
+        cardos_print("Emulation", &r);
+    }
+    if (cardos_send(state, sizeof(state), verbose, &r) && r.len > 0) {
+        PrintAndLogEx(SUCCESS, "  %-13s %s ( %02X )", "State", cardos_evalos_state(r.data[0]), r.data[0]);
+    }
+}
+
+static int CmdHF14ACardOS(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf 14a cardos",
+                  "Probe an ISO 14443-4 card for STARCOS, EvalOS and SmartEID.\n"
+                  "Sends proprietary read commands, the card is selected again before each probe.\n"
+                  "Experimental, not tested on real cards of these types.",
+                  "hf 14a cardos\n"
+                  "hf 14a cardos -v    -> show the commands and replies");
+    void *argtable[] = {
+        arg_param_begin,
+        arg_lit0("v", "verbose", "show commands and replies"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    bool verbose = arg_get_lit(ctx, 1);
+    CLIParserFree(ctx);
+
+    static const uint8_t probes[][5] = {
+        {0x80, 0xF6, 0x00, 0x01, 0x00},     // STARCOS version
+        {0xB8, 0x00, 0x01, 0x00, 0x00},     // EvalOS UID
+        {0x80, 0xDE, 0x00, 0x00},           // SmartEID
+        {0x80, 0x23, 0x00, 0x00},           // SmartEID
+    };
+    static const uint8_t probelen[] = {5, 5, 4, 4};
+
+    uint16_t sw[ARRAYLEN(probes)] = {0};
+    bool found = false;
+    bool answered = false;
+
+    for (size_t i = 0; i < ARRAYLEN(probes) && found == false; i++) {
+        iso14a_card_select_t card;
+        int res = SelectCard14443A_4(false, (i == 0), &card);
+        if (res != PM3_SUCCESS) {
+            DropField();
+            return res;
+        }
+
+        cardos_reply_t r;
+        bool ok = cardos_send(probes[i], probelen[i], verbose, &r);
+        sw[i] = r.sw;
+        answered |= (r.sw != 0);
+
+        if (i == 0 && ok && r.len > 0) {
+            cardos_print_starcos(&r, verbose);
+            found = true;
+        }
+
+        // exact UID, some cards add two zero bytes
+        if (i == 1 && ok && card.uidlen > 0 && card.uidlen <= sizeof(card.uid)) {
+            bool same = (r.len >= card.uidlen) && (memcmp(r.data, card.uid, card.uidlen) == 0);
+            bool tail = (r.len == card.uidlen + 2) && (r.data[card.uidlen] == 0) && (r.data[card.uidlen + 1] == 0);
+            if (same && (r.len == card.uidlen || tail)) {
+                cardos_print_evalos(&card, verbose);
+                found = true;
+            }
+        }
+    }
+    DropField();
+
+    if (found) {
+        return PM3_SUCCESS;
+    }
+
+    if (answered == false) {
+        PrintAndLogEx(WARNING, "The card did not answer any probe");
+        return PM3_ECARDEXCHANGE;
+    }
+
+    // weak, so not for a card that says 6982 to everything
+    if (sw[2] == 0x6982 && sw[3] == 0x6982 && sw[0] != 0x6982 && sw[1] != 0x6982) {
+        PrintAndLogEx(INFO, "Possibly NXP SmartEID, other cards can answer the same");
+    } else {
+        PrintAndLogEx(INFO, "No known card OS found");
+    }
+    return PM3_SUCCESS;
+}
+
 
 static command_t CommandTable[] = {
     {"-----------", CmdHelp,              AlwaysAvailable, "----------------------- " _CYAN_("General") " -----------------------"},
@@ -4902,6 +5109,7 @@ static command_t CommandTable[] = {
     {"-----------", CmdHelp,              IfPm3Iso14443a,  "------------------------- " _CYAN_("APDU") " -------------------------"},
     {"apdu",        CmdHF14AAPDU,         IfPm3Iso14443a,  "Send ISO 14443-4 APDU to tag"},
     {"apdufind",    CmdHf14AFindapdu,     IfPm3Iso14443a,  "Enumerate APDUs - CLA/INS/P1P2"},
+    {"cardos",      CmdHF14ACardOS,       IfPm3Iso14443a,  "Probe for STARCOS, EvalOS and SmartEID (experimental)"},
     {"chaining",    CmdHF14AChaining,     IfPm3Iso14443a,  "Control ISO 14443-4 input chaining"},
     {"-----------", CmdHelp,              IfPm3Iso14443a,  "------------------------- " _CYAN_("NDEF") " -------------------------"},
     {"ndefformat",  CmdHF14ANdefFormat,   IfPm3Iso14443a,  "Format ISO 14443-A as NFC Type 4 tag"},
