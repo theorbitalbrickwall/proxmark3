@@ -5754,6 +5754,257 @@ out:
     return res;
 }
 
+//-----------------------------------------------------------------------------
+// SLIX2 test area and proof of origin. Experimental, not from a public spec.
+// Production tags are expected to refuse both. Read only
+//-----------------------------------------------------------------------------
+
+#define SLIX2_TEST_READ             0xF0
+#define SLIX2_PROOF_OF_ORIGIN       0xBE
+#define SLIX2_PWD_ID_ORIGIN         0xB8
+#define SLIX2_TEST_BLOCKS           128
+#define SLIX2_TEST_PROBE_BLOCK      3
+
+typedef struct {
+    uint8_t first;
+    uint8_t last;
+    bool secret;
+    const char *desc;
+} slix2_test_area_t;
+
+static const slix2_test_area_t slix2_test_areas[] = {
+    {1, 1, false, "configuration"},
+    {3, 3, false, "customer configuration"},
+    {4, 4, false, "trim values"},
+    {8, 9, false, "UID"},
+    {10, 10, false, "lock bits"},
+    {11, 15, true, "passwords"},
+    {27, 27, false, "boot CRC"},
+    {28, 28, false, "AFI, EAS ID"},
+    {29, 29, false, "DSFID, customer ID"},
+    {30, 31, true, "passwords"},
+    {32, 32, false, "proof of origin"},
+    {119, 119, false, "counter"},
+    {120, 127, false, "originality signature"},
+};
+
+static const slix2_test_area_t *slix2_test_area(uint8_t blk) {
+    for (size_t i = 0; i < ARRAYLEN(slix2_test_areas); i++) {
+        if (blk >= slix2_test_areas[i].first && blk <= slix2_test_areas[i].last) {
+            return &slix2_test_areas[i];
+        }
+    }
+    return NULL;
+}
+
+// uid in wire order, only a SLIX2 is allowed since other tags may use these commands for something else
+static int slix2_get_uid(uint8_t *uid, int uidlen) {
+    if (uidlen != 0 && uidlen != ISO15693_UID_LENGTH) {
+        PrintAndLogEx(WARNING, "UID must include 8 hex bytes, got ( " _RED_("%i") " )", uidlen);
+        return PM3_EINVARG;
+    }
+
+    if (uidlen == ISO15693_UID_LENGTH) {
+        reverse_array(uid, ISO15693_UID_LENGTH);
+    } else if (getUID(true, false, false, uid) != PM3_SUCCESS) {
+        PrintAndLogEx(WARNING, "no tag found");
+        return PM3_ESOFT;
+    }
+
+    PrintAndLogEx(SUCCESS, "UID....... " _GREEN_("%s"), iso15693_sprintUID(NULL, uid));
+
+    if (uid[7] != 0xE0 || uid[6] != 0x04 || uid[5] != 0x01 || (uid[4] & 0x18) != 0x08) {
+        PrintAndLogEx(FAILED, "Not an ICODE SLIX2 UID");
+        return PM3_EINVARG;
+    }
+    return PM3_SUCCESS;
+}
+
+// one 4 byte block, this command has no IC manufacturer code
+static int slix2_test_read(const uint8_t *uid, uint8_t blk, uint8_t *out) {
+    uint8_t approxlen = 2 + ISO15693_UID_LENGTH + 3 + 2;
+    iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
+    if (packet == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    packet->raw[packet->rawlen++] = (ISO15_REQ_SUBCARRIER_SINGLE | ISO15_REQ_DATARATE_HIGH | ISO15_REQ_NONINVENTORY | ISO15_REQ_ADDRESS);
+    packet->raw[packet->rawlen++] = SLIX2_TEST_READ;
+    memcpy(packet->raw + packet->rawlen, uid, ISO15693_UID_LENGTH);
+    packet->rawlen += ISO15693_UID_LENGTH;
+    packet->raw[packet->rawlen++] = blk;
+    packet->raw[packet->rawlen++] = 0; // 0 = 1 block
+    packet->raw[packet->rawlen++] = 0;
+    AddCrc15(packet->raw, packet->rawlen);
+    packet->rawlen += 2;
+    packet->flags = (ISO15_CONNECT | ISO15_READ_RESPONSE | ISO15_HIGH_SPEED);
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_ISO15693_COMMAND, (uint8_t *)packet, ISO15_RAW_LEN(packet->rawlen));
+    free(packet);
+
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_HF_ISO15693_COMMAND, &resp, 2000) == false) {
+        PrintAndLogEx(DEBUG, "iso15693 timeout");
+        return PM3_ETIMEOUT;
+    }
+
+    // flags, 4 bytes, CRC
+    const uint8_t *d = resp.data.asBytes;
+    if (resp.status != PM3_SUCCESS || resp.length != 7 || CheckCrc15(d, 7) == false || (d[0] & ISO15_RES_ERROR)) {
+        return PM3_EWRONGANSWER;
+    }
+    memcpy(out, d + 1, 4);
+    return PM3_SUCCESS;
+}
+
+static int CmdHF15SlixTestArea(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf 15 slixtestarea",
+                  "Read the test area of an ICODE SLIX2 tag. Experimental, not tested on a real tag.\n"
+                  "Normal production tags are expected to refuse this. Nothing is written.",
+                  "hf 15 slixtestarea\n"
+                  "hf 15 slixtestarea -u E004010811223344\n"
+                  "hf 15 slixtestarea --pwd                 -> also show the password blocks"
+                 );
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("u", "uid", "<hex>", "full UID (8 hex bytes)"),
+        arg_lit0(NULL, "pwd", "show password blocks"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+
+    uint8_t uid[ISO15693_UID_LENGTH] = {0};
+    int uidlen = 0;
+    CLIGetHexWithReturn(ctx, 1, uid, &uidlen);
+    bool show_pwd = arg_get_lit(ctx, 2);
+    CLIParserFree(ctx);
+
+    int res = slix2_get_uid(uid, uidlen);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    uint8_t blk[4] = {0};
+    if (slix2_test_read(uid, SLIX2_TEST_PROBE_BLOCK, blk) != PM3_SUCCESS) {
+        PrintAndLogEx(INFO, "test area not available");
+        return PM3_ENODATA;
+    }
+
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, "blk | data        | content ( unconfirmed )");
+    PrintAndLogEx(INFO, "----+-------------+------------------------");
+    for (uint8_t i = 0; i < SLIX2_TEST_BLOCKS; i++) {
+        if (kbd_enter_pressed()) {
+            PrintAndLogEx(WARNING, "\naborted via keyboard!");
+            return PM3_EOPABORTED;
+        }
+
+        const slix2_test_area_t *a = slix2_test_area(i);
+        const char *desc = (a) ? a->desc : "";
+        if (a && a->secret && (show_pwd == false)) {
+            PrintAndLogEx(INFO, "%3u | hidden      | %s", i, desc);
+            continue;
+        }
+
+        if (slix2_test_read(uid, i, blk) == PM3_SUCCESS) {
+            PrintAndLogEx(INFO, "%3u | %02X %02X %02X %02X | %s", i, blk[0], blk[1], blk[2], blk[3], desc);
+        } else {
+            PrintAndLogEx(INFO, "%3u | no answer   | %s", i, desc);
+        }
+    }
+    PrintAndLogEx(NORMAL, "");
+    return PM3_SUCCESS;
+}
+
+static int CmdHF15SlixOrigin(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf 15 slixorigin",
+                  "Read the proof of origin of an ICODE SLIX2 tag. Experimental, not tested on a real tag.\n"
+                  "Needs a password that is not public, there is no default. Nothing is written.",
+                  "hf 15 slixorigin -p 11223344\n"
+                  "hf 15 slixorigin -p 11223344 -u E004010811223344 -v"
+                 );
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("p", "pwd", "<hex>", "password, 4 hex bytes"),
+        arg_str0("u", "uid", "<hex>", "full UID (8 hex bytes)"),
+        arg_lit0("v", "verbose", "verbose output, show raw frames"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    uint8_t pwd[4] = {0};
+    int pwdlen = 0;
+    CLIGetHexWithReturn(ctx, 1, pwd, &pwdlen);
+    ntag5_ctx_t c;
+    memset(&c, 0, sizeof(c));
+    int uidlen = 0;
+    CLIGetHexWithReturn(ctx, 2, c.uid, &uidlen);
+    c.verbose = arg_get_lit(ctx, 3);
+    CLIParserFree(ctx);
+
+    if (pwdlen != sizeof(pwd)) {
+        PrintAndLogEx(WARNING, "Password must be 4 hex bytes, got ( " _RED_("%i") " )", pwdlen);
+        return PM3_EINVARG;
+    }
+
+    int res = slix2_get_uid(c.uid, uidlen);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    uint8_t rnd[2] = {0};
+    uint16_t len = 0;
+    res = ntag5_cmd(&c, ISO15693_GET_RANDOM_NUMBER, NULL, 0, false, rnd, sizeof(rnd), &len);
+    if (res != PM3_SUCCESS || len != sizeof(rnd)) {
+        PrintAndLogEx(FAILED, "no answer to GET RANDOM NUMBER");
+        res = PM3_ESOFT;
+        goto out;
+    }
+
+    // password is sent xored with the random number
+    uint8_t param[5] = {SLIX2_PWD_ID_ORIGIN, 0, 0, 0, 0};
+    for (uint8_t i = 0; i < sizeof(pwd); i++) {
+        param[1 + i] = pwd[i] ^ rnd[i & 1];
+    }
+    res = ntag5_cmd(&c, ISO15693_SET_PASSWORD, param, sizeof(param), true, NULL, 0, NULL);
+    if (res != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "password not accepted, or command not supported");
+        goto out;
+    }
+
+    uint8_t poo[4] = {0};
+    res = ntag5_cmd(&c, SLIX2_PROOF_OF_ORIGIN, NULL, 0, false, poo, sizeof(poo), &len);
+    if (res != PM3_SUCCESS || len != sizeof(poo)) {
+        PrintAndLogEx(FAILED, "no proof of origin");
+        res = PM3_ESOFT;
+        goto out;
+    }
+
+    PrintAndLogEx(SUCCESS, "Proof of origin... " _YELLOW_("%s"), sprint_hex_inrow(poo, sizeof(poo)));
+    switch (poo[0]) {
+        case 0x33:
+            PrintAndLogEx(SUCCESS, "Marker............ 33 ( normal )");
+            break;
+        case 0x13:
+            PrintAndLogEx(SUCCESS, "Marker............ 13 ( test mode )");
+            break;
+        default:
+            PrintAndLogEx(SUCCESS, "Marker............ %02X ( unknown )", poo[0]);
+            break;
+    }
+    PrintAndLogEx(SUCCESS, "Boot CRC.......... %s", (poo[1] & 0x01) ? _GREEN_("ok") : _RED_("fail"));
+
+out:
+    DropField();
+    return res;
+}
+
 static command_t CommandTable[] = {
     {"-----------",         CmdHF15Help,              AlwaysAvailable, "----------------------- " _CYAN_("General") " -----------------------"},
     {"help",                CmdHF15Help,              AlwaysAvailable, "This help"},
@@ -5784,6 +6035,8 @@ static command_t CommandTable[] = {
     {"slixeasenable",       CmdHF15SlixEASEnable,     IfPm3Iso15693,   "Enable EAS mode on SLIX ISO-15693 tag"},
     {"slixprivacydisable",  CmdHF15SlixDisable,       IfPm3Iso15693,   "Disable privacy mode on SLIX ISO-15693 tag"},
     {"slixprivacyenable",   CmdHF15SlixEnable,        IfPm3Iso15693,   "Enable privacy mode on SLIX ISO-15693 tag"},
+    {"slixorigin",          CmdHF15SlixOrigin,        IfPm3Iso15693,   "Read proof of origin of a SLIX2 tag (experimental)"},
+    {"slixtestarea",        CmdHF15SlixTestArea,      IfPm3Iso15693,   "Read test area of a SLIX2 tag (experimental)"},
     {"slixprotectpage",     CmdHF15SlixProtectPage,   IfPm3Iso15693,   "Protect pages on SLIX ISO-15693 tag"},
     {"passprotectafi",      CmdHF15AFIPassProtect,    IfPm3Iso15693,   "Password protect AFI - Cannot be undone"},
     {"passprotecteas",      CmdHF15EASPassProtect,    IfPm3Iso15693,   "Password protect EAS - Cannot be undone"},

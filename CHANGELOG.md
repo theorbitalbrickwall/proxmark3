@@ -12,6 +12,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 - Added `hf geldkarte` - balance and logs of German GeldKarte / girogo cards, experimental (@linuxgemini)
 - Added `hf 14a cardos` - probe for STARCOS, EvalOS and SmartEID, experimental (@linuxgemini)
 - Added `hf mf info`, `hf mf view` - Bangkok MRT, Metro Valencia, Dutch library pass and SALTO recognisers, experimental (@linuxgemini)
+- Added `hf 15 slixtestarea`, `hf 15 slixorigin` - read SLIX2 test area and proof of origin, experimental (@linuxgemini)
 - Fixed `auto -c` - a card found by `hf search` or the first `lf search` no longer ends with `Failed both LF / HF SEARCH` (@iceman1001)
 - Fixed `auto` - with no card on a PM5 it no longer repeats the whole LF carrier sweep at five carriers (@gcs-dev-stack)
 - Fixed `lf hid clone/sim`, `wiegand encode` - 48-bit formats get the 0x09e header (@gcs-dev-stack)
