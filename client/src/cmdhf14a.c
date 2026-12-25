@@ -4887,7 +4887,8 @@ int CmdHF14AAIDSim(const char *Cmd) {
 typedef struct {
     uint8_t data[APDU_RES_LEN];
     int len;                    // without the status word
-    uint16_t sw;                // 0 when the card did not answer
+    uint16_t sw;                // 0 when there is no status word
+    bool answered;              // also set for a one byte native status, like DESFire
 } cardos_reply_t;
 
 static bool cardos_send(const uint8_t *apdu, uint8_t apdulen, bool verbose, cardos_reply_t *r) {
@@ -4898,6 +4899,7 @@ static bool cardos_send(const uint8_t *apdu, uint8_t apdulen, bool verbose, card
         PrintAndLogEx(INFO, "> %s", sprint_hex(apdu, apdulen));
         PrintAndLogEx(INFO, "< %s", (res == PM3_SUCCESS && len > 0) ? sprint_hex(r->data, len) : "no answer");
     }
+    r->answered = (res == PM3_SUCCESS && len > 0);
     if (res != PM3_SUCCESS || len < 2) {
         return false;
     }
@@ -5053,7 +5055,7 @@ static int CmdHF14ACardOS(const char *Cmd) {
         cardos_reply_t r;
         bool ok = cardos_send(probes[i], probelen[i], verbose, &r);
         sw[i] = r.sw;
-        answered |= (r.sw != 0);
+        answered |= r.answered;
 
         if (i == 0 && ok && r.len > 0) {
             cardos_print_starcos(&r, verbose);
