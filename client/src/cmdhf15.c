@@ -1034,14 +1034,14 @@ static void nxp_print_customer_id(const uint8_t *uid, bool fast) {
 
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_HF_ISO15693_COMMAND, &resp, 2000) == false) {
-        PrintAndLogEx(DEBUG, "iso15693 timeout");
+        PrintAndLogEx(INFO, "Customer ID........ no answer ( normal for most tags )");
         return;
     }
 
     // flags, customer ID, CRC
     const uint8_t *d = resp.data.asBytes;
     if (resp.status != PM3_SUCCESS || resp.length != 5 || CheckCrc15(d, 5) == false || (d[0] & ISO15_RES_ERROR)) {
-        PrintAndLogEx(DEBUG, "no customer ID");
+        PrintAndLogEx(INFO, "Customer ID........ no answer ( normal for most tags )");
         return;
     }
 
